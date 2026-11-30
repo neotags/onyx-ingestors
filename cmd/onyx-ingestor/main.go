@@ -178,6 +178,9 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 			Types:    mapFromStrings(cfg.ConfluenceAttachmentTypes),
 			MaxBytes: int64(cfg.ConfluenceAttachmentMaxBytes),
 			MaxChars: cfg.ConfluenceAttachmentMaxChars,
+
+			MaxFailures: *maxFailures,
+			MaxRequests: *maxPages,
 		})
 		if cfg.ConfluenceAttachments {
 			slog.Info("confluence attachments enabled",
@@ -221,6 +224,9 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 
 	syncStarted := time.Now().UTC()
 	stats, err := ingest.Run(ctx, source, sink, opts)
+	if af, ok := source.(interface{ AttachmentFailures() int }); ok {
+		stats.Failed += af.AttachmentFailures()
+	}
 	slog.Info("sync finished",
 		"source", sourceName,
 		"seen", stats.Seen,

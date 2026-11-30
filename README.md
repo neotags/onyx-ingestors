@@ -49,8 +49,15 @@ drawio diagrams and text-ish formats use small standard-library paths.
 Images are deliberately skipped — without a vision model they carry no
 text. Anything that cannot yield text (scanned PDFs, corrupt files,
 oversize files, unsupported types) is logged and skipped; it never aborts
-the run. Scoped API tokens additionally need the
-`read:attachment:confluence` scope for downloads. Disable the whole stream
+the run. Download errors are handled by kind: 404/410 (file gone) is
+skipped; 401/403 aborts the run immediately; transport errors, 429 and 5xx
+are retried with backoff and, if still failing, count against
+`--max-failures` and block the incremental checkpoint so the file is
+retried next run. `--max-pages` also caps the attachment search requests.
+If the CQL has no `type=page` clause (e.g. `type in (page, blogpost)`),
+attachments are skipped with a warning. Attachments of pages deleted in
+Confluence are not removed from Onyx. Scoped API tokens additionally need
+the `read:attachment:confluence` scope for downloads. Disable the whole stream
 with `CONFLUENCE_ATTACHMENTS=off`, or narrow the allow-list with
 `CONFLUENCE_ATTACHMENT_TYPES` (default: `pdf docx pptx xlsx csv md txt
 log json yaml yml drawio`). The incremental cutoff applies to each

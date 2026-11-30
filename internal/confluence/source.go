@@ -40,6 +40,8 @@ type Source struct {
 	// and streamAttachments. Zero value = disabled.
 	attachments AttachmentOptions
 	attachSet   bool
+	// attachFailures counts tolerated attachment download failures.
+	attachFailures int
 }
 
 // NewSource creates a Source over client for cql. pageSize<=0 defaults to

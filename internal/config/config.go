@@ -100,7 +100,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if raw := getenv(EnvConfluenceAttachmentTypes); raw != "" {
 		var types []string
 		for t := range strings.SplitSeq(raw, ",") {
-			if t = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(t, "."))); t != "" {
+			if t = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), ".")); t != "" {
 				types = append(types, t)
 			}
 		}

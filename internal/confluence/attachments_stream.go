@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"onyx-ingestor/internal/extract"
@@ -17,6 +18,13 @@ type AttachmentOptions struct {
 	Types    map[string]bool // lowercase, dot-less; empty map = extract.DefaultTypes
 	MaxBytes int64           // download cap; <=0 unlimited
 	MaxChars int             // converted-text cap; <=0 unlimited
+	// MaxFailures tolerates this many retry-exhausted download failures
+	// before the run aborts; <=0 aborts on the first. Auth failures
+	// (401/403) always abort immediately.
+	MaxFailures int
+	// MaxRequests stops the scan after this many search requests (the
+	// --max-pages contract); <=0 means no limit.
+	MaxRequests int
 }
 
 const (
@@ -28,6 +36,11 @@ const (
 	// don't look frozen between page-level progress lines.
 	attachmentProgressEvery = 500
 )
+
+// AttachmentFailures reports download failures tolerated so far. Callers
+// add it to the run's failed count so the checkpoint does not advance past
+// attachments that were never ingested.
+func (s *Source) AttachmentFailures() int { return s.attachFailures }
 
 // SetAttachments enables attachment ingestion after the page stream. Page
 // pagination and its resume cursor are untouched; attachments re-scan every
@@ -56,7 +69,9 @@ func (s *Source) SetAttachments(opts AttachmentOptions) {
 func (s *Source) streamAttachments(ctx context.Context, emit func(onyx.Document) error) error {
 	cql := attachmentCQL(s.cql)
 	if cql == "" {
-		return nil // scope contains no type=page to rewrite; nothing to do
+		slog.Warn("attachments enabled but the CQL has no type=page clause to rewrite; skipping attachments",
+			"cql", s.cql)
+		return nil
 	}
 	ordered := false
 	if !s.since.IsZero() {
@@ -66,6 +81,9 @@ func (s *Source) streamAttachments(ctx context.Context, emit func(onyx.Document)
 	scanned, emitted, skipped := 0, 0, 0
 	next := ""
 	for pageNum := 0; ; pageNum++ {
+		if s.attachments.MaxRequests > 0 && pageNum >= s.attachments.MaxRequests {
+			break
+		}
 		var res AttachmentSearchResult
 		var err error
 		if next == "" {
@@ -135,7 +153,26 @@ func (s *Source) ingestAttachment(ctx context.Context, emit func(onyx.Document) 
 			slog.Warn("attachment skipped", append(attrs, "reason", "too large")...)
 			return false, nil
 		}
-		slog.Warn("attachment download failed; skipping", append(attrs, "error", err)...)
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		var statusErr *DownloadStatusError
+		if errors.As(err, &statusErr) {
+			switch statusErr.Status {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				return false, fmt.Errorf("download attachment %s (%q): %w (token needs read:attachment:confluence?)",
+					att.ID, att.Title, err)
+			case http.StatusNotFound, http.StatusGone:
+				slog.Warn("attachment skipped", append(attrs, "reason", "no longer downloadable", "status", statusErr.Status)...)
+				return false, nil
+			}
+		}
+		s.attachFailures++
+		if s.attachFailures > s.attachments.MaxFailures {
+			return false, fmt.Errorf("download attachment %s (%q): %w", att.ID, att.Title, err)
+		}
+		slog.Error("attachment download failed; continuing",
+			append(attrs, "failures", s.attachFailures, "budget", s.attachments.MaxFailures, "error", err)...)
 		return false, nil
 	}
 	text, err := extract.Convert(att.Title, data)
@@ -155,11 +192,12 @@ func (s *Source) ingestAttachment(ctx context.Context, emit func(onyx.Document) 
 }
 
 // attachmentCQL rewrites the page CQL for attachments. Returns "" when the
-// scope contains no type=page discriminator: in that case emitting
-// attachments would need its own dedicated scope, which the operator can
-// set via CONFLUENCE_ATTACHMENT_CQL (not yet implemented — P1 starts with
-// the 99% case).
+// scope contains no type=page discriminator (e.g. "type in (page, blogpost)"):
+// searching the unmodified CQL would return pages, not attachments.
 func attachmentCQL(cql string) string {
+	if !typePageRE.MatchString(cql) {
+		return ""
+	}
 	return typePageRE.ReplaceAllString(cql, "type=attachment")
 }
 

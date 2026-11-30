@@ -3,6 +3,7 @@ package confluence
 import (
 	"io"
 	"net/http"
+	"onyx-ingestor/internal/onyx"
 	"strings"
 	"testing"
 	"time"
@@ -145,4 +146,113 @@ func mustTime(t *testing.T, s string) time.Time {
 	ts, err := time.Parse(time.RFC3339, s)
 	require.NoError(t, err)
 	return ts
+}
+
+// statusTransport serves the page phase normally and a fixed attachment
+// search, answering every download with the given status.
+func statusTransport(searchBody string, status int, downloads *int) http.RoundTripper {
+	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/wiki/rest/api/content/search" {
+			if !strings.Contains(r.URL.Query().Get("cql"), "type=attachment") {
+				return cannedResponse(http.StatusOK, `{"results": [], "size": 0, "_links": {}}`), nil
+			}
+			return cannedResponse(http.StatusOK, searchBody), nil
+		}
+		*downloads++
+		return cannedResponse(status, "nope"), nil
+	})
+}
+
+func twoAttachments() string {
+	return `{"results": [` +
+		attachmentJSON("a1", "one.txt", "1", "P", "text/plain", "/download/a1", "2024-06-01T10:00:00.000Z") + `,` +
+		attachmentJSON("a2", "two.txt", "1", "P", "text/plain", "/download/a2", "2024-06-02T10:00:00.000Z") +
+		`], "size": 2, "_links": {}}`
+}
+
+func TestAttachmentAuthFailureAbortsRun(t *testing.T) {
+	n := 0
+	src := newTestSource(t, statusTransport(twoAttachments(), http.StatusForbidden, &n), 2, 1)
+	withAttachments(src, map[string]bool{"txt": true})
+	err := src.Stream(t.Context(), func(onyx.Document) error { return nil })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "read:attachment:confluence")
+	assert.Equal(t, 1, n, "must not keep hammering after a 403")
+}
+
+func TestAttachmentNotFoundIsSkipped(t *testing.T) {
+	n := 0
+	src := newTestSource(t, statusTransport(twoAttachments(), http.StatusNotFound, &n), 2, 1)
+	withAttachments(src, map[string]bool{"txt": true})
+	require.NoError(t, src.Stream(t.Context(), func(onyx.Document) error { return nil }))
+	assert.Equal(t, 2, n)
+	assert.Zero(t, src.AttachmentFailures(), "a deleted file is not a failure")
+}
+
+func TestAttachmentTransientFailureRetriesThenCountsAgainstBudget(t *testing.T) {
+	noSleep(t)
+	n := 0
+	src := newTestSource(t, statusTransport(twoAttachments(), http.StatusServiceUnavailable, &n), 2, 1)
+	src.SetAttachments(AttachmentOptions{Enabled: true, Types: map[string]bool{"txt": true}, MaxFailures: 5})
+	require.NoError(t, src.Stream(t.Context(), func(onyx.Document) error { return nil }))
+	assert.Equal(t, 2*maxRequestAttempts, n, "each file retried to the attempt limit")
+	assert.Equal(t, 2, src.AttachmentFailures())
+
+	// Budget 1: the second failure aborts.
+	n = 0
+	src = newTestSource(t, statusTransport(twoAttachments(), http.StatusServiceUnavailable, &n), 2, 1)
+	src.SetAttachments(AttachmentOptions{Enabled: true, Types: map[string]bool{"txt": true}, MaxFailures: 1})
+	require.Error(t, src.Stream(t.Context(), func(onyx.Document) error { return nil }))
+}
+
+func TestAttachmentMaxRequestsStopsScan(t *testing.T) {
+	searches := 0
+	tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Query().Get("cql"), "type=attachment") {
+			searches++
+			return cannedResponse(http.StatusOK, `{"results": [`+
+				attachmentJSON("a"+strings.Repeat("x", searches), "n.png", "1", "P", "image/png", "/d", "2024-06-01T10:00:00.000Z")+
+				`], "size": 1, "_links": {"next": "/rest/api/content/search?cql=type%3Dattachment&cursor=c"}}`), nil
+		}
+		return cannedResponse(http.StatusOK, `{"results": [], "size": 0, "_links": {}}`), nil
+	})
+	src := newTestSource(t, tr, 2, 1)
+	src.SetAttachments(AttachmentOptions{Enabled: true, MaxRequests: 2})
+	require.NoError(t, src.Stream(t.Context(), func(onyx.Document) error { return nil }))
+	assert.Equal(t, 2, searches)
+}
+
+func TestAttachmentCQLWithoutTypePageDisablesStream(t *testing.T) {
+	assert.Equal(t, "", attachmentCQL("type in (page, blogpost) and space = 'ENG'"))
+}
+
+func TestAttachmentIncrementalCutoffSkipsOld(t *testing.T) {
+	n := 0
+	src := newTestSource(t, statusTransport(twoAttachments(), http.StatusOK, &n), 2, 1)
+	src.since = mustTime(t, "2024-06-01T12:00:00Z") // a1 older, a2 newer
+	newestFirst := `{"results": [` +
+		attachmentJSON("a2", "two.txt", "1", "P", "text/plain", "/download/a2", "2024-06-02T10:00:00.000Z") + `,` +
+		attachmentJSON("a1", "one.txt", "1", "P", "text/plain", "/download/a1", "2024-06-01T10:00:00.000Z") +
+		`], "size": 2, "_links": {}}`
+	src = newTestSource(t, statusTransport(newestFirst, http.StatusOK, &n), 2, 1)
+	src.since = mustTime(t, "2024-06-01T12:00:00Z")
+	withAttachments(src, map[string]bool{"txt": true})
+	var ids []string
+	require.NoError(t, src.Stream(t.Context(), func(d onyx.Document) error { ids = append(ids, d.ID); return nil }))
+	assert.Equal(t, []string{"confluence-a2"}, ids)
+	assert.Equal(t, 1, n, "the stale attachment is never downloaded")
+}
+
+func TestMapAttachmentMetadata(t *testing.T) {
+	att := AttachmentFull{ID: "9", Title: "spec.docx"}
+	att.Container.ID, att.Container.Title = "7", "Design"
+	att.Links.Base, att.Links.WebUI = "https://ex.atlassian.net/wiki", "/x"
+	d := MapAttachment(att, "body")
+	assert.Equal(t, "confluence-9", d.ID)
+	assert.Equal(t, "Design — spec.docx", d.Title)
+	assert.Equal(t, "7", d.Metadata["parent_page_id"])
+	assert.Equal(t, "Design", d.Metadata["parent_page_title"])
+	assert.Equal(t, "docx", d.Metadata["extension"])
+	assert.Equal(t, "https://ex.atlassian.net/wiki/x", d.Sections[0].Link)
+	assert.Nil(t, d.DocUpdatedAt)
 }

@@ -3,8 +3,10 @@ package confluence
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -98,29 +100,56 @@ func (c *Client) doAttachmentSearch(ctx context.Context, reqURL string) (Attachm
 // (0 means unbounded). The response body is capped before any conversion
 // happens so a 4 GB video can't OOM the process before the type gate runs.
 // Relative download links are resolved against the API base (scoped gateway
-// or site, depending on the auth mode).
+// or site, depending on the auth mode). Transport failures, 429 and 5xx are
+// retried with the same backoff as API calls; the final HTTP failure is
+// returned as *DownloadStatusError so callers can tell auth problems from
+// missing files.
 func (c *Client) DownloadAttachment(ctx context.Context, downloadLink string, maxBytes int64) ([]byte, error) {
-	var reqURL string
-	switch {
-	case strings.HasPrefix(downloadLink, "http://") || strings.HasPrefix(downloadLink, "https://"):
-		reqURL = downloadLink
-	default:
+	reqURL := downloadLink
+	if !strings.HasPrefix(downloadLink, "http://") && !strings.HasPrefix(downloadLink, "https://") {
 		reqURL = c.apiBase() + downloadLink
 	}
+	var lastErr error
+	for attempt := 1; attempt <= maxRequestAttempts; attempt++ {
+		body, status, retryAfter, err := c.downloadOnce(ctx, reqURL, maxBytes)
+		if err == nil {
+			return body, nil
+		}
+		lastErr = err
+		var tooLarge *AttachmentTooLargeError
+		retryable := status == 0 || status == http.StatusTooManyRequests || (status >= 500 && status < 600)
+		if errors.As(err, &tooLarge) || ctx.Err() != nil || !retryable || attempt == maxRequestAttempts {
+			break
+		}
+		delay := retryDelay(retryAfter, attempt)
+		slog.Warn("confluence download failed; retrying",
+			"attempt", attempt, "of", maxRequestAttempts, "delay", delay.String(), "error", err)
+		if serr := sleepCtx(ctx, delay); serr != nil {
+			return nil, serr
+		}
+	}
+	return nil, lastErr
+}
+
+// downloadOnce performs a single download attempt. status is 0 for
+// transport failures.
+func (c *Client) downloadOnce(ctx context.Context, reqURL string, maxBytes int64) ([]byte, int, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("confluence download request: %w", err)
+		return nil, 0, "", fmt.Errorf("confluence download request: %w", err)
 	}
 	c.authorize(req)
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("confluence download: %w", err)
+		return nil, 0, "", fmt.Errorf("confluence download: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return nil, fmt.Errorf("confluence download: unexpected status %s: %s",
-			resp.Status, strings.TrimSpace(string(snippet)))
+		return nil, resp.StatusCode, resp.Header.Get("Retry-After"), &DownloadStatusError{
+			Status:  resp.StatusCode,
+			Message: fmt.Sprintf("%s: %s", resp.Status, strings.TrimSpace(string(snippet))),
+		}
 	}
 	reader := io.Reader(resp.Body)
 	if maxBytes > 0 {
@@ -128,12 +157,22 @@ func (c *Client) DownloadAttachment(ctx context.Context, downloadLink string, ma
 	}
 	body, err := io.ReadAll(reader)
 	if err != nil {
-		return nil, fmt.Errorf("confluence download: read body: %w", err)
+		return nil, 0, "", fmt.Errorf("confluence download: read body: %w", err)
 	}
 	if maxBytes > 0 && int64(len(body)) > maxBytes {
-		return nil, &AttachmentTooLargeError{Limit: maxBytes}
+		return nil, resp.StatusCode, "", &AttachmentTooLargeError{Limit: maxBytes}
 	}
-	return body, nil
+	return body, resp.StatusCode, "", nil
+}
+
+// DownloadStatusError is a non-200 download response.
+type DownloadStatusError struct {
+	Status  int
+	Message string
+}
+
+func (e *DownloadStatusError) Error() string {
+	return "confluence download: unexpected status " + e.Message
 }
 
 // AttachmentTooLargeError reports an attachment skipped for exceeding the
