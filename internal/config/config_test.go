@@ -130,3 +130,44 @@ func TestLoadOnyxIngestionPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, cfg.OnyxIngestionPath, "unset means client default")
 }
+
+func TestAttachmentDefaults(t *testing.T) {
+	cfg, err := Load(getenvFrom(validEnv()))
+	require.NoError(t, err)
+	assert.True(t, cfg.ConfluenceAttachments)
+	assert.Nil(t, cfg.ConfluenceAttachmentTypes, "nil means package defaults")
+	assert.Equal(t, 25<<20, cfg.ConfluenceAttachmentMaxBytes)
+	assert.Equal(t, 100_000, cfg.ConfluenceAttachmentMaxChars)
+}
+
+func TestAttachmentOverrides(t *testing.T) {
+	env := validEnv()
+	env[EnvConfluenceAttachments] = "OFF"
+	env[EnvConfluenceAttachmentTypes] = " .PDF, docx ,,"
+	env[EnvConfluenceAttachmentMaxB] = "1024"
+	env[EnvConfluenceAttachmentMaxCh] = "500"
+	cfg, err := Load(getenvFrom(env))
+	require.NoError(t, err)
+	assert.False(t, cfg.ConfluenceAttachments)
+	assert.Equal(t, []string{"pdf", "docx"}, cfg.ConfluenceAttachmentTypes)
+	assert.Equal(t, 1024, cfg.ConfluenceAttachmentMaxBytes)
+	assert.Equal(t, 500, cfg.ConfluenceAttachmentMaxChars)
+}
+
+func TestAttachmentInvalidValues(t *testing.T) {
+	cases := map[string]string{
+		EnvConfluenceAttachments:     "maybe",
+		EnvConfluenceAttachmentTypes: " , ,",
+		EnvConfluenceAttachmentMaxB:  "0",
+		EnvConfluenceAttachmentMaxCh: "-5",
+	}
+	for key, val := range cases {
+		t.Run(key, func(t *testing.T) {
+			env := validEnv()
+			env[key] = val
+			_, err := Load(getenvFrom(env))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), key, "error names the variable")
+		})
+	}
+}
