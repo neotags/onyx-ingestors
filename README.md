@@ -26,6 +26,11 @@ deep link, last-modified timestamp), and pushes it to the configured Onyx
 connector/credential pair. Search citations link back to the original
 page: every section carries the page URL, and the same URL is also
 indexed as the `confluence_url` metadata tag (alongside `confluence_id`).
+Pages and attachments also carry a `space` tag with the Confluence space key
+(e.g. `DOCS`), so multi-space runs can be filtered per space in Onyx. The tag is written
+when a document is emitted, so unchanged pages skipped by `--incremental`
+are not retagged: run one full (non-incremental) sync with no saved resume
+cursor to backfill documents ingested before this tag existed.
 Pages are pre-split into multiple `sections`:
 
 - On Confluence Cloud, the **Atlas Document Format** (`body.atlas_doc_format`)

@@ -189,6 +189,7 @@ func TestMapPageSplitsByHeadings(t *testing.T) {
 	p.Title = "Doc"
 	p.Links.Base = "https://ex.atlassian.net/wiki"
 	p.Links.WebUI = "/x/9"
+	p.Space.Key = "DOCS"
 	p.Body.Storage.Value = `<p>Intro</p><h1>Alpha</h1><p>A body</p><h2>Beta</h2><p>B body</p>`
 
 	doc := MapPage(p)
@@ -200,6 +201,7 @@ func TestMapPageSplitsByHeadings(t *testing.T) {
 	assert.Equal(t, "Alpha\nA body", doc.Sections[1].Text)
 	assert.Equal(t, "Beta\nB body", doc.Sections[2].Text)
 	assert.Equal(t, "https://ex.atlassian.net/wiki/x/9", doc.Metadata["confluence_url"])
+	assert.Equal(t, "DOCS", doc.Metadata["space"])
 }
 
 func TestMapPagePrefersADF(t *testing.T) {
