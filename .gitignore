@@ -9,4 +9,6 @@
 .DS_Store
 .onyx-ingestor-state.json
 .onyx-ingestor-state.json.tmp
+.onyx-state-*.json
+.onyx-state-*.json.tmp
 ingest-*.log
