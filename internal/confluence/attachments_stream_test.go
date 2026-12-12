@@ -1,6 +1,7 @@
 package confluence
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"onyx-ingestor/internal/onyx"
@@ -255,4 +256,82 @@ func TestMapAttachmentMetadata(t *testing.T) {
 	assert.Equal(t, "docx", d.Metadata["extension"])
 	assert.Equal(t, "https://ex.atlassian.net/wiki/x", d.Sections[0].Link)
 	assert.Nil(t, d.DocUpdatedAt)
+}
+
+func TestAttachmentSearchToleratesNumericContainerID(t *testing.T) {
+	search := `{"results": [` +
+		attachmentJSON("a1", "n.txt", "1", "First", "text/plain", "/download/a1", "2024-06-01T10:00:00.000Z") + `,` +
+		`{"id": "a2", "title": "m.txt", "version": {"when": "2024-06-02T10:00:00.000Z"},
+		  "metadata": {"mediaType": "text/plain"},
+		  "container": {"id": 12345, "title": "Whiteboard", "type": "whiteboard"},
+		  "_links": {"download": "/download/a2"}}` +
+		`], "size": 2, "_links": {}}`
+	src := newTestSource(t, attachmentTransport(search, map[string]string{
+		"/wiki/download/a1": "one",
+		"/wiki/download/a2": "two",
+	}), 2, 1)
+	withAttachments(src, map[string]bool{"txt": true})
+
+	byID := map[string]onyx.Document{}
+	for _, d := range collectDocs(t, src) {
+		byID[d.ID] = d
+	}
+	require.Contains(t, byID, "confluence-a1")
+	require.Contains(t, byID, "confluence-a2", "a numeric container id must not abort the attachment search")
+	assert.Equal(t, "1", byID["confluence-a1"].Metadata["parent_page_id"])
+	md := byID["confluence-a2"].Metadata
+	assert.NotContains(t, md, "parent_page_id", "a whiteboard id is not a page id")
+	assert.Equal(t, "12345", md["parent_id"])
+	assert.Equal(t, "whiteboard", md["parent_type"])
+	assert.NotContains(t, md, "parent_page_title")
+	assert.Equal(t, "Whiteboard", md["parent_title"])
+}
+
+func TestMapAttachmentContainerKinds(t *testing.T) {
+	for _, tc := range []struct {
+		typ      string
+		pageLike bool
+	}{
+		{"", true}, {"page", true}, {"blogpost", true},
+		{"whiteboard", false}, {"database", false}, {"somethingnew", false},
+	} {
+		att := AttachmentFull{ID: "9", Title: "a.txt"}
+		att.Container.ID, att.Container.Title, att.Container.Type = "42", "Parent", tc.typ
+		md := MapAttachment(att, "body").Metadata
+		if tc.pageLike {
+			assert.Equal(t, "42", md["parent_page_id"], tc.typ)
+			assert.Equal(t, "Parent", md["parent_page_title"], tc.typ)
+			assert.NotContains(t, md, "parent_id", tc.typ)
+			assert.NotContains(t, md, "parent_type", tc.typ)
+			continue
+		}
+		assert.NotContains(t, md, "parent_page_id", tc.typ)
+		assert.NotContains(t, md, "parent_page_title", tc.typ)
+		assert.Equal(t, "42", md["parent_id"], tc.typ)
+		assert.Equal(t, "Parent", md["parent_title"], tc.typ)
+		assert.Equal(t, tc.typ, md["parent_type"], tc.typ)
+	}
+}
+
+func TestFlexIDUnmarshal(t *testing.T) {
+	for _, tc := range []struct {
+		in      string
+		want    flexID
+		wantErr bool
+	}{
+		{`"7"`, "7", false},
+		{`7`, "7", false},
+		{`null`, "", false},
+		{`true`, "", true},
+		{`{"a":1}`, "", true},
+	} {
+		var got flexID
+		err := json.Unmarshal([]byte(tc.in), &got)
+		if tc.wantErr {
+			assert.Error(t, err, tc.in)
+			continue
+		}
+		require.NoError(t, err, tc.in)
+		assert.Equal(t, tc.want, got, tc.in)
+	}
 }
