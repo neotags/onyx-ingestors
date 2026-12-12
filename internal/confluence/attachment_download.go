@@ -27,7 +27,7 @@ type AttachmentFull struct {
 		MediaType string `json:"mediaType"`
 	} `json:"metadata"`
 	Container struct {
-		ID    string `json:"id"`
+		ID    flexID `json:"id"`
 		Title string `json:"title"`
 		Type  string `json:"type"`
 	} `json:"container"`
@@ -36,6 +36,31 @@ type AttachmentFull struct {
 		Download string `json:"download"`
 		WebUI    string `json:"webui"`
 	} `json:"_links"`
+}
+
+// flexID is a Confluence content ID that the API serves as a JSON string for
+// pages but as a bare number for some other container types, so decoding
+// into a plain string aborts the whole attachment search.
+type flexID string
+
+func (f *flexID) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		return nil
+	}
+	if len(b) > 0 && b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*f = flexID(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return fmt.Errorf("container id is neither string nor number: %w", err)
+	}
+	*f = flexID(n.String())
+	return nil
 }
 
 // AttachmentSearchResult mirrors the shared pagination envelope.

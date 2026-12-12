@@ -256,3 +256,27 @@ func TestMapAttachmentMetadata(t *testing.T) {
 	assert.Equal(t, "https://ex.atlassian.net/wiki/x", d.Sections[0].Link)
 	assert.Nil(t, d.DocUpdatedAt)
 }
+
+func TestAttachmentSearchToleratesNumericContainerID(t *testing.T) {
+	search := `{"results": [` +
+		attachmentJSON("a1", "n.txt", "1", "First", "text/plain", "/download/a1", "2024-06-01T10:00:00.000Z") + `,` +
+		`{"id": "a2", "title": "m.txt", "version": {"when": "2024-06-02T10:00:00.000Z"},
+		  "metadata": {"mediaType": "text/plain"},
+		  "container": {"id": 12345, "title": "Whiteboard", "type": "whiteboard"},
+		  "_links": {"download": "/download/a2"}}` +
+		`], "size": 2, "_links": {}}`
+	src := newTestSource(t, attachmentTransport(search, map[string]string{
+		"/wiki/download/a1": "one",
+		"/wiki/download/a2": "two",
+	}), 2, 1)
+	withAttachments(src, map[string]bool{"txt": true})
+
+	byID := map[string]onyx.Document{}
+	for _, d := range collectDocs(t, src) {
+		byID[d.ID] = d
+	}
+	require.Contains(t, byID, "confluence-a1")
+	require.Contains(t, byID, "confluence-a2", "a numeric container id must not abort the attachment search")
+	assert.Equal(t, "1", byID["confluence-a1"].Metadata["parent_page_id"])
+	assert.Equal(t, "12345", byID["confluence-a2"].Metadata["parent_page_id"])
+}

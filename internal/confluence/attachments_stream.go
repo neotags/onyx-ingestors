@@ -223,7 +223,7 @@ func MapAttachment(att AttachmentFull, text string) onyx.Document {
 		"extension":     extract.ExtensionOf(att.Title),
 	}
 	if att.Container.ID != "" {
-		metadata["parent_page_id"] = att.Container.ID
+		metadata["parent_page_id"] = string(att.Container.ID)
 	}
 	if att.Container.Title != "" {
 		metadata["parent_page_title"] = att.Container.Title
