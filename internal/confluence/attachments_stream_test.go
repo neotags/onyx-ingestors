@@ -283,6 +283,34 @@ func TestAttachmentSearchToleratesNumericContainerID(t *testing.T) {
 	assert.NotContains(t, md, "parent_page_id", "a whiteboard id is not a page id")
 	assert.Equal(t, "12345", md["parent_id"])
 	assert.Equal(t, "whiteboard", md["parent_type"])
+	assert.NotContains(t, md, "parent_page_title")
+	assert.Equal(t, "Whiteboard", md["parent_title"])
+}
+
+func TestMapAttachmentContainerKinds(t *testing.T) {
+	for _, tc := range []struct {
+		typ      string
+		pageLike bool
+	}{
+		{"", true}, {"page", true}, {"blogpost", true},
+		{"whiteboard", false}, {"database", false}, {"somethingnew", false},
+	} {
+		att := AttachmentFull{ID: "9", Title: "a.txt"}
+		att.Container.ID, att.Container.Title, att.Container.Type = "42", "Parent", tc.typ
+		md := MapAttachment(att, "body").Metadata
+		if tc.pageLike {
+			assert.Equal(t, "42", md["parent_page_id"], tc.typ)
+			assert.Equal(t, "Parent", md["parent_page_title"], tc.typ)
+			assert.NotContains(t, md, "parent_id", tc.typ)
+			assert.NotContains(t, md, "parent_type", tc.typ)
+			continue
+		}
+		assert.NotContains(t, md, "parent_page_id", tc.typ)
+		assert.NotContains(t, md, "parent_page_title", tc.typ)
+		assert.Equal(t, "42", md["parent_id"], tc.typ)
+		assert.Equal(t, "Parent", md["parent_title"], tc.typ)
+		assert.Equal(t, tc.typ, md["parent_type"], tc.typ)
+	}
 }
 
 func TestFlexIDUnmarshal(t *testing.T) {

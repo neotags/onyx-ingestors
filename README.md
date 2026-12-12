@@ -39,7 +39,10 @@ Output is capped at 64 sections per page so Onyx indexes coherent chunks.
 **Attachments**: after the page stream, the ingestor scans attachments
 matching the same CQL scope (every `type=page` is rewritten to
 `type=attachment`) and ingests each one as its own document, linked to its
-parent page via `parent_page_id`/`parent_page_title` metadata. Files are
+parent page via `parent_page_id`/`parent_page_title` metadata. Attachments on
+non-page containers (e.g. whiteboards, databases) carry `parent_id`,
+`parent_title` and `parent_type` instead, so a non-page id is never presented
+as a page id; blog posts keep `parent_page_*`. Files are
 downloaded (capped at `CONFLUENCE_ATTACHMENT_MAX_BYTES`, default 25 MiB),
 converted to text, and truncated at `CONFLUENCE_ATTACHMENT_MAX_CHARS`
 (default 100k runes) before ingestion. Conversion is handled by
