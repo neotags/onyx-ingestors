@@ -23,6 +23,9 @@ type AttachmentFull struct {
 	Version struct {
 		When time.Time `json:"when"`
 	} `json:"version"`
+	Space struct {
+		Key string `json:"key"`
+	} `json:"space"`
 	Metadata struct {
 		MediaType string `json:"mediaType"`
 	} `json:"metadata"`
@@ -89,7 +92,7 @@ func (c *Client) SearchAttachments(ctx context.Context, cql string, limit int) (
 	q := u.Query()
 	q.Set("cql", cql)
 	q.Set("limit", fmt.Sprintf("%d", limit))
-	q.Set("expand", "container,metadata.mediaType,version")
+	q.Set("expand", "container,metadata.mediaType,version,space")
 	u.RawQuery = q.Encode()
 	return c.doAttachmentSearch(ctx, u.String())
 }

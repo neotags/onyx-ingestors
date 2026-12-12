@@ -118,6 +118,13 @@ func (s *Source) streamPages(ctx context.Context, emit func(onyx.Document) error
 	s.resumeNext = ""
 	resuming := next != ""
 	seenIDs := make(map[string]struct{})
+	noSpace := 0
+	defer func() {
+		if noSpace > 0 {
+			slog.Warn("confluence pages emitted without a space tag: the search response had no space key",
+				"pages", noSpace)
+		}
+	}()
 	for pageNum := 0; ; pageNum++ {
 		if s.maxPages > 0 && pageNum >= s.maxPages {
 			return nil
@@ -156,6 +163,9 @@ func (s *Source) streamPages(ctx context.Context, emit func(onyx.Document) error
 			}
 			if err := emit(MapPage(page)); err != nil {
 				return fmt.Errorf("ingest page %s (%q): %w", page.ID, page.Title, err)
+			}
+			if page.Space.Key == "" {
+				noSpace++
 			}
 		}
 		next = res.Links.Next
@@ -209,6 +219,9 @@ func MapPage(page Page) onyx.Document {
 	metadata := map[string]string{"confluence_id": page.ID}
 	if link != "" {
 		metadata["confluence_url"] = link
+	}
+	if page.Space.Key != "" {
+		metadata["space"] = page.Space.Key
 	}
 
 	return onyx.Document{

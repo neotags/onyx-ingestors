@@ -92,6 +92,9 @@ type Page struct {
 	Version struct {
 		When time.Time `json:"when"`
 	} `json:"version"`
+	Space struct {
+		Key string `json:"key"`
+	} `json:"space"`
 	Body struct {
 		Storage struct {
 			Value string `json:"value"`
@@ -261,7 +264,7 @@ func (c *Client) SearchPages(ctx context.Context, cql string, start, limit int) 
 	q.Set("limit", strconv.Itoa(limit))
 	// atlas_doc_format gives a structured JSON document on Cloud; storage is
 	// kept as a fallback for legacy pages and Data Center.
-	q.Set("expand", "body.atlas_doc_format,body.storage,children.attachment,version")
+	q.Set("expand", "body.atlas_doc_format,body.storage,children.attachment,version,space")
 	u.RawQuery = q.Encode()
 	return c.doSearch(ctx, u.String())
 }

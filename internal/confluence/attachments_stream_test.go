@@ -1,8 +1,10 @@
 package confluence
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"onyx-ingestor/internal/onyx"
 	"strings"
@@ -14,7 +16,7 @@ import (
 )
 
 // attachmentJSON builds one attachment result as returned by content/search
-// with expand=container,metadata.mediaType,version.
+// with expand=container,metadata.mediaType,version,space.
 func attachmentJSON(id, title, pageID, pageTitle, media, download, when string) string {
 	return `{
       "id": "` + id + `",
@@ -247,11 +249,13 @@ func TestAttachmentIncrementalCutoffSkipsOld(t *testing.T) {
 func TestMapAttachmentMetadata(t *testing.T) {
 	att := AttachmentFull{ID: "9", Title: "spec.docx"}
 	att.Container.ID, att.Container.Title = "7", "Design"
+	att.Space.Key = "DOCS"
 	att.Links.Base, att.Links.WebUI = "https://ex.atlassian.net/wiki", "/x"
 	d := MapAttachment(att, "body")
 	assert.Equal(t, "confluence-9", d.ID)
 	assert.Equal(t, "Design — spec.docx", d.Title)
 	assert.Equal(t, "7", d.Metadata["parent_page_id"])
+	assert.Equal(t, "DOCS", d.Metadata["space"])
 	assert.Equal(t, "Design", d.Metadata["parent_page_title"])
 	assert.Equal(t, "docx", d.Metadata["extension"])
 	assert.Equal(t, "https://ex.atlassian.net/wiki/x", d.Sections[0].Link)
@@ -334,4 +338,45 @@ func TestFlexIDUnmarshal(t *testing.T) {
 		require.NoError(t, err, tc.in)
 		assert.Equal(t, tc.want, got, tc.in)
 	}
+}
+
+func TestSearchAttachmentsExpandsSpace(t *testing.T) {
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, "container,metadata.mediaType,version,space", r.URL.Query().Get("expand"))
+		return cannedResponse(http.StatusOK, `{"results": [{"id": "9", "title": "a.pdf", "space": {"key": "DOCS"}}], "size": 1, "_links": {}}`), nil
+	})}
+	c, err := NewClient(Options{BaseURL: "https://ex.atlassian.net/wiki", Auth: basicAuth()}, hc)
+	require.NoError(t, err)
+
+	res, err := c.SearchAttachments(t.Context(), "type=attachment", 50)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	assert.Equal(t, "DOCS", res.Results[0].Space.Key)
+}
+
+func TestMissingSpaceKeyWarnsOncePerStream(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	search := `{"results": [` +
+		attachmentJSON("a1", "n.txt", "1", "First", "text/plain", "/download/a1", "2024-06-01T10:00:00.000Z") + `,` +
+		attachmentJSON("a2", "m.txt", "1", "First", "text/plain", "/download/a2", "2024-06-02T10:00:00.000Z") +
+		`], "size": 2, "_links": {}}`
+	src := newTestSource(t, attachmentTransport(search, map[string]string{
+		"/wiki/download/a1": "one",
+		"/wiki/download/a2": "two",
+	}), 2, 1)
+	withAttachments(src, map[string]bool{"txt": true})
+
+	docs := collectDocs(t, src)
+	for _, d := range docs {
+		_, has := d.Metadata["space"]
+		assert.False(t, has, "doc %s must not carry an empty space tag", d.ID)
+	}
+	out := buf.String()
+	assert.Equal(t, 1, strings.Count(out, "pages emitted without a space tag"), out)
+	assert.Equal(t, 1, strings.Count(out, "attachments emitted without a space tag"), out)
+	assert.Contains(t, out, "attachments=2")
 }

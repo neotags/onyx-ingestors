@@ -78,7 +78,7 @@ func (s *Source) streamAttachments(ctx context.Context, emit func(onyx.Document)
 		cql, ordered = incrementalCQL(cql)
 	}
 	seen := make(map[string]struct{})
-	scanned, emitted, skipped := 0, 0, 0
+	scanned, emitted, skipped, noSpace := 0, 0, 0, 0
 	next := ""
 	for pageNum := 0; ; pageNum++ {
 		if s.attachments.MaxRequests > 0 && pageNum >= s.attachments.MaxRequests {
@@ -118,6 +118,9 @@ func (s *Source) streamAttachments(ctx context.Context, emit func(onyx.Document)
 				return err
 			case ok:
 				emitted++
+				if att.Space.Key == "" {
+					noSpace++
+				}
 			default:
 				skipped++
 			}
@@ -129,6 +132,10 @@ func (s *Source) streamAttachments(ctx context.Context, emit func(onyx.Document)
 	}
 done:
 	slog.Info("attachment scan complete", "scanned", scanned, "emitted", emitted, "skipped", skipped)
+	if noSpace > 0 {
+		slog.Warn("confluence attachments emitted without a space tag: the search response had no space key",
+			"attachments", noSpace)
+	}
 	return nil
 }
 
@@ -221,6 +228,9 @@ func MapAttachment(att AttachmentFull, text string) onyx.Document {
 	metadata := map[string]string{
 		"confluence_id": att.ID,
 		"extension":     extract.ExtensionOf(att.Title),
+	}
+	if att.Space.Key != "" {
+		metadata["space"] = att.Space.Key
 	}
 	// Page-like containers (page, blog post, or untyped) keep the
 	// parent_page_* keys. Other container types (whiteboard, database, ...)
