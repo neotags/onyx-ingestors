@@ -1,6 +1,7 @@
 package confluence
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"onyx-ingestor/internal/onyx"
@@ -278,5 +279,31 @@ func TestAttachmentSearchToleratesNumericContainerID(t *testing.T) {
 	require.Contains(t, byID, "confluence-a1")
 	require.Contains(t, byID, "confluence-a2", "a numeric container id must not abort the attachment search")
 	assert.Equal(t, "1", byID["confluence-a1"].Metadata["parent_page_id"])
-	assert.Equal(t, "12345", byID["confluence-a2"].Metadata["parent_page_id"])
+	md := byID["confluence-a2"].Metadata
+	assert.NotContains(t, md, "parent_page_id", "a whiteboard id is not a page id")
+	assert.Equal(t, "12345", md["parent_id"])
+	assert.Equal(t, "whiteboard", md["parent_type"])
+}
+
+func TestFlexIDUnmarshal(t *testing.T) {
+	for _, tc := range []struct {
+		in      string
+		want    flexID
+		wantErr bool
+	}{
+		{`"7"`, "7", false},
+		{`7`, "7", false},
+		{`null`, "", false},
+		{`true`, "", true},
+		{`{"a":1}`, "", true},
+	} {
+		var got flexID
+		err := json.Unmarshal([]byte(tc.in), &got)
+		if tc.wantErr {
+			assert.Error(t, err, tc.in)
+			continue
+		}
+		require.NoError(t, err, tc.in)
+		assert.Equal(t, tc.want, got, tc.in)
+	}
 }

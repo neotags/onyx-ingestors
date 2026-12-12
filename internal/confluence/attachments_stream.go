@@ -222,8 +222,15 @@ func MapAttachment(att AttachmentFull, text string) onyx.Document {
 		"confluence_id": att.ID,
 		"extension":     extract.ExtensionOf(att.Title),
 	}
+	// parent_page_id must be a page id; other container types (whiteboard,
+	// database, ...) are keyed separately so nothing resolves them as pages.
 	if att.Container.ID != "" {
-		metadata["parent_page_id"] = string(att.Container.ID)
+		if att.Container.Type == "" || att.Container.Type == "page" {
+			metadata["parent_page_id"] = string(att.Container.ID)
+		} else {
+			metadata["parent_id"] = string(att.Container.ID)
+			metadata["parent_type"] = att.Container.Type
+		}
 	}
 	if att.Container.Title != "" {
 		metadata["parent_page_title"] = att.Container.Title
